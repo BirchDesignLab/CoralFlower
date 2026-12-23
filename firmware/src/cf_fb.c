@@ -27,7 +27,7 @@ static uint16_t fb_lut[FB_PAL];                  /* index -> RGB565, byte-swappe
 static uint32_t fb_hash[FB_TX * FB_TY];
 #define FB_RUN 8                                  /* tiles a blit sends at most: a full row goes as 8 + 7 (0.7.2-rc41:
                                                    * half the buffers, 7 KB of the pool for Bluetooth's) */
-static uint16_t fb_dma[2][FB_RUN * FB_TS * FB_TS] __attribute__((section(".pool")));
+static uint16_t fb_dma[2][FB_RUN * FB_TS * FB_TS] __attribute__((section(".pool"), aligned(4)));
 static uint8_t fb_full = 1;                       /* resend every tile at the next present */
 static uint32_t fb_tiles_sent;                    /* diagnostics: tiles sent since power-on */
 static int16_t fb_cx0, fb_cy0, fb_cx1 = FB_W, fb_cy1 = FB_H;   /* the clip rectangle */

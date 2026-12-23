@@ -224,6 +224,10 @@ static void kpc(char *b, int pc)
 static void cv_turned(int d);
 #include "cf_sequi.c"                            /* (the SEQUENCER screens' controls) */
 #include "cf_dmui.c"                             /* (the drum machine's page, 0.6) */
+static uint32_t cu_last_serial;                  /* (the chord the plant shows: cf_feed_plant) */
+static uint8_t cu_last_src;
+static void cf_led(uint8_t *m, uint32_t id, int on);
+#include "cf_bloom.c"                            /* (the endless flower, the whole screen) */
 
 /* EDIT's part keys, as printed on the unit: MONO (upper key 8) the bass, POLY (9) the chords, the next (10) the LAYER */
 static uint32_t edit_key_part(int u) { return u == 8 ? CF_PART_BASS : u == 9 ? CF_PART_CHORD : CF_PART_LAYER; }
@@ -1173,9 +1177,14 @@ static void cf_rec_down(void)
     uint32_t age = (fm1_ticks() - CF_BTN_T0(panel.btn[B_REC] % 14u)) / FM1_TICKS_PER_US / 1000u;
     cf_post(CFE_SEQ, 8, age <= 250u ? age : 0u, 0);
 }
+static uint32_t cu_oct_hold;                     /* when OCT- or OCT+ went down on HOME (0: up, or it has acted) */
+static int8_t cu_oct_was;
+static uint8_t cu_oct_btn;
 static void ui_button(uint32_t b)
 {
     CFU_BUTTON(b);
+    if (bl.on && b != B_HOME && b != B_OCTDN && b != B_OCTUP && b != B_PLAY && b != B_REC)
+        bl_open(0);
     /* Playing and changing octave are not navigation. Keep the guide
      * through the handoff, while HOME and page shortcuts still work. */
     if (bio.guide && b != B_OCTDN && b != B_OCTUP && b != B_PLAY) {
@@ -1297,6 +1306,8 @@ static void ui_button(uint32_t b)
     case B_HOME:
         if (cu.scr == SCR_HOME && cf_bio_link) {
             bio_role(bio_next_mode());
+        } else if (cu.scr == SCR_HOME && !cu.pop) {
+            bl_open(!bl.on);                     /* (HOME again: the flower is the whole screen) */
         } else ui_open(SCR_HOME);
         break;
     case B_SCL:                                  /* (the drum machine: SEL takes the rhythm's own KIT and SWING back) */
@@ -1364,12 +1375,20 @@ static void ui_button(uint32_t b)
         if ((fm1_in.buttons & ((1u << panel.btn[B_OCTDN]) | (1u << panel.btn[B_OCTUP]))) ==
             ((1u << panel.btn[B_OCTDN]) | (1u << panel.btn[B_OCTUP]))) {
             cs.chord.octave = 0;                 /* both: back to 0, and every note let go */
+            cu_oct_hold = 0;
+            en.dir = 0;
             squ.oct_down = 0;                    /* (the OCT+ waiting for its release on the sequencer's screens: not
                                                   * after this; it left the octave at +1) */
             squ.ocpy = 0;
             dm_copy_cancel();                    /* (.. nor the rhythm page's) */
             cf_post(CFE_PANIC, 0, 0, 0);
+        } else if (en.dir) {                     /* (ENDLESS: either one lands it) */
+            en.dir = 0;
+            break;
         } else {
+            cu_oct_hold = cu.scr == SCR_HOME ? cu.now | 1u : 0u;     /* (held: ENDLESS, cf_endless_poll) */
+            cu_oct_was = cs.chord.octave;
+            cu_oct_btn = (uint8_t)b;
             cs.chord.octave = (int8_t)clampi(cs.chord.octave + (b == B_OCTUP ? 1 : -1), -3, 3);
         }
         cf_send_config();
@@ -1552,6 +1571,22 @@ static void cf_room_poll(void)
         cu_arp_hold = 0;
         ui_room(!cu_room);
         ui_open(SCR_HOME);
+    }
+}
+
+/* every frame: OCT+ or OCT- held 0.5 s on HOME: everything climbs, or falls, for ever (cf_endless.h) */
+static void cf_endless_poll(void)
+{
+    if (!cu_oct_hold)
+        return;
+    if (!((fm1_in.buttons >> panel.btn[cu_oct_btn]) & 1u))
+        cu_oct_hold = 0;
+    else if (cu.now - cu_oct_hold >= 500u) {
+        cu_oct_hold = 0;
+        cs.chord.octave = cu_oct_was;            /* (not an octave after all) */
+        cf_send_config();
+        en.dir = cu_oct_btn == B_OCTUP ? 1 : -1;
+        bl_open(1);
     }
 }
 
@@ -1894,6 +1929,7 @@ static void cf_ui_input(void)
     CFU_MARK(CFU_SEQUENCE);
     cf_save_poll();
     cf_room_poll();
+    cf_endless_poll();
     cf_reset_poll();
     cf_bt_poll();
     cf_rec_poll();
@@ -1914,14 +1950,14 @@ static void cf_ui_input(void)
             cu.idle_ms = 0;
         }
     if ((d = panel_enc(EN_SELECT)) != 0)
-        ui_select(d), cu.idle_ms = 0;
+        bl_open(0), ui_select(d), cu.idle_ms = 0;
     if ((d = panel_enc(EN_PRESET)) != 0)
-        ui_presets(d), cu.idle_ms = 0;
+        bl_open(0), ui_presets(d), cu.idle_ms = 0;
     if ((d = panel_enc(EN_ALGO)) != 0)
-        ui_algo(d), cu.idle_ms = 0;
+        bl_open(0), ui_algo(d), cu.idle_ms = 0;
     for (i = 0; i < 4u; i++)
         if ((d = panel_enc(EN_K1 + i)) != 0)
-            ui_knob_turn((int)i, d), cu.idle_ms = 0;
+            bl_open(0), ui_knob_turn((int)i, d), cu.idle_ms = 0;
     /* The audio ISR can start exactly the content local PLAY would choose,
      * without calling UI routines or mutating the stored pattern/song. */
     if (cu.scr == SCR_DRUM || (!sq_screen(cu.scr) && dmr.last)) {
@@ -2205,6 +2241,7 @@ static void cf_leds(void)
                 cf_led(dim, (uint32_t)id, 1);
         }
     }
+    bl_leds(lit, mid, dim);
     for (k = 0; k < FM1_NCOL; k++) {
         fm1_led_faint[k] = faint[k];
         fm1_led_dim[k] = dim[k];
@@ -2234,8 +2271,7 @@ static void cf_glide_migrate(void)
 }
 
 /* ------------------------------------------------------------ the plant --- */
-static uint32_t cu_last_serial;
-static uint8_t cu_last_onset, cu_last_arp, cu_last_src;
+static uint8_t cu_last_onset, cu_last_arp;
 /* a sequencer chord's flower quality from its pitch classes over the root (the keys' come from their type) */
 static uint8_t cf_fl_quality(uint32_t mask, int single)
 {
@@ -2419,6 +2455,8 @@ static void cf_ui_frame(void)                    /* ui_leds: the snapshot, the p
     cu.frames++;
     cf_snapshot();
     cf_feed_plant(dt);
+    bl.speed = (int8_t)(bl.speed + clampi(en.dir * 100 - bl.speed, -(int)dt / 6 - 1, (int)dt / 6 + 1));
+    bl_tick(dt);
     cf_leds();
     if (cu.pop && (int32_t)(cu.now - cu.pop_until) > 0)
         cu.pop = POP_NONE;

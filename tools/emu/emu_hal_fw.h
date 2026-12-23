@@ -128,6 +128,7 @@ static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
     emu_hal.lcd_writes++;
 }
 static void lcd_sync(void) {}
+static void lcd_pace(uint32_t b) { (void)b; }
 static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *p)
 {
     uint32_t i, j;

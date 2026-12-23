@@ -595,6 +595,9 @@ static void cf_ui_draw(void)
     char top[24];
     CFU_MARK(CFU_DRAW);
     fb_unclip();
+    int flower = bl_full() && !cu.upd_left && !bio.guide && !bio.intro && !bio.switched;
+    if (!flower)
+        bl_page();
     if (cf_intro_draw(cu.frame_dt)) {
         CFU_MARK(CFU_IDLE);
         return;
@@ -626,6 +629,12 @@ static void cf_ui_draw(void)
         if (card) bio_overlay(mode);
         cf_present();
         if (!card && bio.linked && cf_bio_stats.guide == 'I') cf_bio_stats.guide = '1';
+        CFU_MARK(CFU_IDLE);
+        return;
+    }
+    if (flower) {                                /* the endless flower: nothing else to draw */
+        bl_pace(bl_fps.pace);
+        bl_stream();
         CFU_MARK(CFU_IDLE);
         return;
     }
@@ -716,6 +725,8 @@ static void cf_ui_draw(void)
     draw_keys();
     draw_knobs();
     bio_vine();
+    if (bl.open)
+        bl_draw();                               /* (opening, or shutting: the page outside its iris) */
     if (card) { bio_dusk(); bio_overlay(mode); }
     cf_present();
     CFU_MARK(CFU_IDLE);

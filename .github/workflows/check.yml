@@ -231,6 +231,10 @@ jobs:
              -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
              tests/cf_room_test.c -o build/host/cf_room_test -lm
           build/host/cf_room_test
+          cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -DEMU_WEB \
+             -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
+             tests/cf_endless_test.c -o build/host/cf_endless_test -lm
+          build/host/cf_endless_test
           cc -std=c99 -Wall -Wextra -Ifirmware/src -o build/cf_chord_test tests/cf_chord_test.c firmware/src/cf_chord.c \
              firmware/src/cf_theory.c
           build/cf_chord_test

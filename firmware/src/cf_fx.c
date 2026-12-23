@@ -738,6 +738,8 @@ static void cf_boot_note(void)
         cfb.yield = 1;
 }
 
+#include "cf_endless.h"
+
 static void cf_fx_chain(int32_t *l, int32_t *r, uint32_t n)
 {
     uint32_t i, h;
@@ -752,6 +754,7 @@ static void cf_fx_chain(int32_t *l, int32_t *r, uint32_t n)
         cfx_filter_coefs();
     }
     cfx_xf_prepare();
+    cf_endless(l, r, n);                         /* (before the effects: their tails smear the slide) */
     for (i = 0; i < CFX_N; i++) {
         uint32_t e = cfx_set.order[i];
         int on = e < CFX_N && ((cfx_set.on >> e) & 1u);
