@@ -8,6 +8,7 @@
  */
 
 static void cf_message(const char *s);
+static void ui_room(int on);
 #ifndef CF_KEY_T0
 #ifdef CU_KEY_T0
 #define CF_KEY_T0(k) CU_KEY_T0(k)                /* (the emulator's: tools/emu/emu_hal_fw.h) */
@@ -45,11 +46,15 @@ enum { BIO_TITLE_MS = 145, BIO_DEPTH_MS = 420 };
 
 /* The session defaults are never written to the settings record. Each
  * control yields independently to the first deliberate turn. */
-static int ui_arp_on(void) { return bio.key_session ? !!(bio.arp_auto & BIO_AUTO_ON) : cu.arp_on; }
-static unsigned ui_arp_mode(void) { return bio.arp_auto & BIO_AUTO_MODE ? CF_ARP_BIOTRON : cs.arp.mode; }
+/* THE ROOM (cf_room.h): ARP held opens and shuts it. Not a setting: it is shut at power-on, and the arpeggiator's own
+ * mode and ON/OFF wait untouched behind it */
+static uint8_t cu_room;
+static uint32_t cu_arp_hold;                     /* when ARP went down (0: up, or it has acted) */
+static int ui_arp_on(void) { return cu_room ? 1 : bio.key_session ? !!(bio.arp_auto & BIO_AUTO_ON) : cu.arp_on; }
+static unsigned ui_arp_mode(void) { return cu_room ? CF_ARP_ROOM : bio.arp_auto & BIO_AUTO_MODE ? CF_ARP_BIOTRON : cs.arp.mode; }
 static int ui_arp_style(void) { return bio.arp_auto & BIO_AUTO_TIDE ? GARDEN_TIDE : bio_style(); }
 static uint8_t ui_quantize(void) { return bio.arp_auto & BIO_AUTO_FULL ? CF_Q_FULL : cs.chord.quantize; }
-static int bio_arp(void) { return bio_pref.unlocked && ui_arp_mode() == CF_ARP_BIOTRON; }
+static int bio_arp(void) { return !cu_room && bio_pref.unlocked && ui_arp_mode() == CF_ARP_BIOTRON; }
 
 static uint8_t sq_live_part(void);              /* (cf_sequi.c) */
 static uint8_t sq_live_bass(void);              /* (cf_sequi.c) */
@@ -74,6 +79,7 @@ static void cf_send_config(void)                 /* the chord settings -> the au
     cfp_cfg.notes_in = cs.notes_in;
     cfp_cfg.in_ch = (uint8_t)(cs.in_ch > CF_INCH_ALL ? cs.in_ch - CF_INCH_ALL : 0u);
     cfp_cfg.arp_on = sq_keys_arp();              /* (a track open: the keys play as it plays, its own ARP) */
+    cfp_cfg.room = cu_room && cu.scr != SCR_SQED && cu.scr != SCR_SQ;   /* (a track open: its own ARP) */
     cfp_cfg.arp = cs.arp;
     cfp_cfg.bio_auto = bio.arp_auto;
     cfp_cfg.bio_style = bio_style();
@@ -433,7 +439,10 @@ static void ui_knob_info(int k, cf_knob_t *o)
         } else if (cu.page[SCR_ARP] == 0) {             /* Pattern: ON/OFF MODE OCTAVE RATE */
             switch (k) {
             case 0: kfmt(o->name, 12, "ON/OFF"); kfmt(o->val, 14, ui_arp_on() ? "On" : "Off"); break;
-            case 1: kfmt(o->name, 12, "MODE"); kfmt(o->val, 14, CF_ARP_SHORT[ui_arp_mode() % CF_ARP_NMODES]); break;
+            case 1:
+                kfmt(o->name, 12, "MODE");
+                kfmt(o->val, 14, cu_room ? "Room" : CF_ARP_SHORT[ui_arp_mode() % CF_ARP_NMODES]);
+                break;
             case 2: kfmt(o->name, 12, "OCTAVE"); kint(o->val, cs.arp.oct, 0); break;
             default:
                 kfmt(o->name, 12, "RATE");
@@ -707,7 +716,9 @@ static void ui_knob_turn(int k, int d)
             if (k == 2) bio_pref.change = (uint8_t)clampi(bio_pref.change + d * 5, 0, 100);
             if (k == 3) bio_pref.seed = (uint8_t)clampi(bio_pref.seed + d, 1, 99);
         } else if (cu.page[SCR_ARP] == 0) {
-            if (k == 0) {
+            if (cu_room && k < 2) {              /* (ON/OFF and MODE: the arpeggiator's own come back) */
+                if (k || d < 0) ui_room(0);
+            } else if (k == 0) {
                 if (!bio.key_session) cu.arp_on = (uint8_t)(d > 0);
                 else if (d > 0) bio.arp_auto |= BIO_AUTO_ON;
                 else bio.arp_auto &= ~BIO_AUTO_ON;
@@ -1050,6 +1061,28 @@ static void ui_ctx_from_track(uint32_t trk)
     }
 }
 
+static void ui_room(int on)
+{
+    on = !!on;
+    if (on == cu_room)
+        return;
+    if (on && bio.key_session) {
+        cf_message("Unplug Biotron first");
+        return;
+    }
+    if (on) {
+        room_reset();
+        if (!cf_ble_room(1)) {
+            cf_message(cf_ble_running() ? "Bluetooth is in use" : "No radio: power off/on");
+            return;
+        }
+    } else
+        cf_ble_room(0);
+    cu_room = (uint8_t)on;
+    cf_send_config();
+    cf_message(on ? "The room plays" : "The room is shut");
+}
+
 static void ui_open(uint32_t scr)
 {
     cf_bt_hold = 0;
@@ -1278,6 +1311,7 @@ static void ui_button(uint32_t b)
     case B_GLO: ui_open(SCR_GLO); break;
     case B_FX: ui_open(SCR_FX); break;
     case B_ARP:
+        cu_arp_hold = cu.now ? cu.now : 1u;      /* (held: the room, cf_room_poll) */
         if (cu.scr == SCR_ARP && bio_arp()) {
             bio.edit ^= 1;
             cv_turn_ms = 0;
@@ -1499,6 +1533,25 @@ static void cf_rec_poll(void)
             }
             cu.rec_hold = 0;
         }
+    }
+}
+
+/* every frame: ARP held 0.7 s opens the room, or shuts it, and shows it on HOME */
+static void cf_room_poll(void)
+{
+#ifdef CF_EMU
+    room_sim(fm1_ms);
+#endif
+    if (cu_room && bio.key_session)
+        ui_room(0);                              /* (Biotron plugged in: the plant plays now) */
+    if (!cu_arp_hold)
+        return;
+    if (!((fm1_in.buttons >> panel.btn[B_ARP]) & 1u))
+        cu_arp_hold = 0;
+    else if (cu.now - cu_arp_hold >= 700u) {
+        cu_arp_hold = 0;
+        ui_room(!cu_room);
+        ui_open(SCR_HOME);
     }
 }
 
@@ -1840,6 +1893,7 @@ static void cf_ui_input(void)
     cf_ui_pump();
     CFU_MARK(CFU_SEQUENCE);
     cf_save_poll();
+    cf_room_poll();
     cf_reset_poll();
     cf_bt_poll();
     cf_rec_poll();

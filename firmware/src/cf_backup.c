@@ -41,7 +41,7 @@
 #define CRB_HDR1 0x46u
 #define CRB_HDR2 0x4Cu
 enum { CRB_INFO = 1, CRB_LIST = 65, CRB_GET, CRB_PUT, CRB_RESTART = 72, CRB_USB_AUDIO = 80, CRB_FLASH_AUDIO = 81, CRB_EVENT_TRACE = 82, CRB_UI_STATS = 83, CRB_RENDER_STATS = 84,
-       CRB_AUDIO_STATS = 85, CRB_RESET_REPORT = 86, CRB_USB_HOST_REPORT = 87 };
+       CRB_AUDIO_STATS = 85, CRB_RESET_REPORT = 86, CRB_USB_HOST_REPORT = 87, CRB_ROOM = 88 };
 #define CRB_VA 9u
 #define CRB_FM6S 10u                                 /* 10, 11: the FM6 patch store's halves */
 #define CFB_SET 30u                                  /* CoralFlower's settings record */
@@ -626,6 +626,27 @@ static void crb_usb_host_report(void)
     crb_pack(CRB_DATA, n);
 }
 
+/* 88 ROOM REPORT (tools/cf_room_stats.py), read-only: what the room hears (cf_room.h). A device is 12 bits of its hash,
+ * enough to follow it across reads and no more; its strength is ble_scan.h's order, Q6, not dBm */
+static void crb_room(void)
+{
+    uint32_t i;
+    crb_b(1);
+    crb_b(6u + 3u * ROOM_N);
+    crb_u32(fm1_ms);
+    crb_u32(room.open);
+    crb_u32(cf_ble_mode());
+    crb_u32(room.all);
+    crb_u32(room.hi);
+    crb_u32(room.lo);
+    for (i = 0; i < ROOM_N; i++) {
+        const room_fly_t *f = &room.fly[i];
+        crb_u32((f->id & 0xFFFu) | (uint32_t)(f->note & 127u) << 12 | (uint32_t)f->hits << 20);
+        crb_u32(f->near | (uint32_t)f->level << 16 | (uint32_t)f->heard << 24);
+        crb_u32(f->id ? fm1_ms - f->seen_ms : 0xFFFFFFFFu);
+    }
+}
+
 /* ------------------------------------------------------------------ the dispatcher --- */
 #if CF_EVENT_DIAG
 /* Read only: no arming/clearing, flash traffic or control injection. All main
@@ -833,6 +854,10 @@ static int crb_handle(const uint8_t *f, uint32_t n)
     case CRB_USB_HOST_REPORT:
         if (na) return 0;
         crb_usb_host_report();
+        break;
+    case CRB_ROOM:
+        if (na) return 0;
+        crb_room();
         break;
 #if CF_EVENT_DIAG
     case CRB_RENDER_STATS:

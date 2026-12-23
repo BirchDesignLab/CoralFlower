@@ -66,6 +66,7 @@ static int flash_ok = 1, cr_safe;
 static struct { uint32_t failed; } bootguard;
 static int cf_ble_quiet(void) { return quiet; }
 static void fm1_ble_crumb_boot(void) {}
+#include "../firmware/src/cf_room.h"
 #include "../firmware/src/cf_ble.c"
 static void changed_while_saving(void) { cfbl_rec.reserved++; cfbl_changed(); }
 static unsigned checks;
@@ -243,9 +244,70 @@ static int t_off_idle(void)
     CHECK(fk.rf_starts==1 && fk.bb_starts==1); /* live role changes never recalibrate */
     return 0;
 }
+/* THE ROOM (cf_room.h) on the real stack: it only listens, feeds nobody else, and gives the radio back as it was */
+static void advert(uint8_t id, uint8_t type, uint16_t rssi)
+{
+    uint8_t p[12] = {0};
+    p[0] = type; p[1] = 10; p[2] = id; p[7] = 0xC0;
+    ble_ll_hw_adv_report(p, sizeof p, rssi, 37);
+}
+static unsigned room_count(void)
+{
+    unsigned i, n = 0;
+    for (i = 0; i < ROOM_N; i++) n += room_here(&room.fly[i], fm1_ms);
+    return n;
+}
+static int room_try(int on)                        /* as cf_ui.c ui_room does it */
+{
+    if (on) room_reset();
+    return cf_ble_room(on);
+}
+static int t_room(void)
+{
+    unsigned mode, i, k, near;
+    static const uint8_t BACK[3] = {LL_OFF, LL_ADV, LL_SCAN};
+    for (mode = 0; mode < 3; mode++) {
+        fresh(); boot_mode(mode); REST(); cf_ble_poll();
+        uint32_t gen = cfbl.generation; int saves = st_saves;
+        CHECK(bll.state == BACK[mode]);
+        CHECK(room_try(1) && bll.state == LL_SCAN && !drv.scan_active && (CB->format & 0x100u));   /* no SCAN_REQ */
+        CHECK(cf_ble_mode() == mode);
+        report(1, "Keys A"); advert(2, 0, 10); advert(3, 2, 20); advert(4, 6, 30); advert(5, 4, 0); advert(6, 1, 0);
+        CHECK(room_count() == 4 && bscan.w == bscan.r);      /* the three kinds that say "here", and only the room's */
+        cf_ble_poll(); CHECK(cf_ble_device_count() == 0);
+        CHECK(room_try(0) && bll.state == BACK[mode]);
+        CHECK(mode != 2 || drv.scan_active);                 /* the keyboard list asks for names again */
+        advert(7, 0, 10); CHECK(room_count() == 4);          /* shut: nobody is counted */
+        REST(); cf_ble_poll(); CHECK(cfbl.generation == gen && st_saves == saves);   /* not a setting: nothing saved */
+        CHECK(fk.rf_starts == 1 && fk.bb_starts == 1);
+    }
+    report(1, "Keys A"); cf_ble_poll(); CHECK(cf_ble_device_count() == 1);
+    /* the MODE knob while it is open: the room goes on, the new mode comes after */
+    fresh(); boot_mode(0); CHECK(room_try(1) && cf_ble_set(1) && bll.state == LL_SCAN && !drv.scan_active);
+    CHECK(room_try(0) && bll.state == LL_ADV);
+    /* somebody is connected, or being connected to: they keep the radio */
+    fresh(); boot_mode(1); bll.state = LL_CONN; bll.enabled = 1; cfbl.connected = cfbl.ready = 1;
+    CHECK(!room_try(1) && bll.state == LL_CONN && cfbl.ready && !cfbl.room && !room.open);
+    fresh(); boot_mode(2); report(1, "Keys A"); cf_ble_poll(); CHECK(cf_ble_connect());
+    CHECK(!room_try(1) && ble_central_state() == BLE_CS_CONNECTING);
+    fresh(); bootguard.failed = 1; boot_mode(0); CHECK(!room_try(1));
+    fresh(); boot_mode(0); cfbl.fault = 1; CHECK(!room_try(1));
+    /* a crowd: the nearest ROOM_N stay (a small RSSI word is a strong signal), the far ones do not push them out */
+    fresh(); boot_mode(0); CHECK(room_try(1));
+    for (k = 0; k < 20; k++) for (i = 0; i < 60; i++) { advert((uint8_t)(100 + i), 0, (uint16_t)(1 + i)); fm1_ms++; }
+    CHECK(room_count() == ROOM_N);
+    for (i = near = 0; i < ROOM_N; i++) near += room.fly[i].near >= (255u - 22u) << 6;
+    CHECK(near == ROOM_N);
+    for (i = k = 0; i < ROOM_N; i++) k = room.fly[i].level > k ? room.fly[i].level : k;
+    CHECK(k == 127);
+    fm1_ms += ROOM_AGE_MS + 1; CHECK(room_count() == 0);
+    advert(9, 0, 63); CHECK(room_count() == 1);              /* an empty room: a far one is somebody */
+    CHECK(room_try(0));
+    return 0;
+}
 int main(void)
 {
-    if(t_boot()||t_midi()||t_keyboard()||t_close_and_save()||t_off_idle()||t_knob_rest())return 1;
+    if(t_boot()||t_midi()||t_keyboard()||t_close_and_save()||t_off_idle()||t_knob_rest()||t_room())return 1;
     printf("CoralFlower BLE glue: %u checks passed; state=%zu record=%zu, stack globals=%zu bytes (host layout)\n",
            checks,sizeof cfbl,sizeof cfbl_rec,sizeof cfbl+sizeof cfbl_rec+sizeof bb+sizeof bll+sizeof bscan+
            sizeof llc+sizeof bcen+sizeof bgc+sizeof batt+sizeof bsmp+sizeof bhs+sizeof bgap+sizeof bhs_key+sizeof drv+sizeof hwd+sizeof ble_hw_stat);

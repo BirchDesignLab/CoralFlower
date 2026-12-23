@@ -15,6 +15,12 @@ static int cf_ble_will_start(void) { return 0; }
 static void cf_ble_supplies(int ok) { (void)ok; }
 static int cf_ble_set(uint32_t mode) { bt_model.mode = mode; return 1; }
 static uint32_t cf_ble_mode(void) { return bt_model.mode; }
+static int cf_ble_room(int on)
+{
+    if (!bt_model.running || (on && (bt_model.ready || bt_model_peer))) return 0;
+    room.open = (uint8_t)!!on;
+    return 1;
+}
 static void cf_ble_status(char *out, uint32_t n)
 { if (bt_model_status) { cfbl_copy(out, bt_model_status, n); return; } cfbl_copy(out, !bt_model.running ? "Restart to enable Bluetooth" : bt_model.ready ? "Connected: MIDI IN + OUT" :
     bt_model.mode == CF_BLE_VISIBLE ? "CoralFlower 1234" : "Choose DEVICE; hold SAVE", n); }

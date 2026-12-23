@@ -55,6 +55,7 @@ typedef struct {
     uint8_t ch_chord, ch_bass;  /* 0..15 */
     uint8_t retrig;             /* CF_RT_*: WAIT and MOVE move the sounding voices under held keys, no new attack */
     uint8_t arp_on;             /* the arpeggiator plays part 0 (the ARP button) */
+    uint8_t room;               /* .. as the room (cf_room.h): the devices around choose the notes */
     cf_arp_t arp;
     uint16_t bpm;               /* the tempo (the metronome's): the arpeggiator's steps */
     cf_loop_t loop;

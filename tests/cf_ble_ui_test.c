@@ -56,6 +56,21 @@ static void test_phone_peer(void)
     assert(!cf_bt_hold && bt_model.forget == forgets && bt_model.unlink == unlinks);
     puts("PASS BLE peer UI: names, pixel fit, fallback, SAVE all actions, cancellation, 30/5/0 countdown");
 }
+static void hold_arp(void) { web_buttons(1u << EMU_B_ARP); web_step(900); web_buttons(0); web_step(40); }
+static void test_room(void)                  /* ARP held: the room opens only while the radio is free */
+{
+    uint32_t mode = bt_model.mode;
+    bt_model_peer = bt_model.ready = 0;
+    hold_arp(); assert(cu_room && room.open && !strcmp(cu.msg, "The room plays"));
+    hold_arp(); assert(!cu_room && !room.open && !strcmp(cu.msg, "The room is shut"));
+    bt_model_peer = 1;
+    hold_arp(); assert(!cu_room && !room.open && !strcmp(cu.msg, "Bluetooth is in use"));
+    bt_model_peer = 0; bt_model.running = 0;
+    hold_arp(); assert(!cu_room && !room.open && !strcmp(cu.msg, "No radio: power off/on"));
+    bt_model.running = 1;
+    assert(cf_ble_mode() == mode);
+    puts("PASS the room: opens, shuts, refused while connected or without a radio, BLE mode untouched");
+}
 int main(int argc, char **argv)
 {
     web_boot(); web_step(1600); bt_model.running = 1; bt_model.count = 2;
@@ -100,6 +115,7 @@ int main(int argc, char **argv)
     assert(!cf_usb_host_alert());
     cf_uh_drop_hint = 0;
     test_phone_peer();
+    test_room();
     puts("PASS BLE UI: labels, choose without action, SAVE hold, cancellation, one-shot forget, phone mode");
     return 0;
 }

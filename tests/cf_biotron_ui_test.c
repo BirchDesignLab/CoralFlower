@@ -2,6 +2,7 @@
  * Host-only. Actual UI, simulated panel & USB session; no unlock in production
  * without the host's descriptor check. Optional RGB24 + WAV at 30 fps. */
 #define CF_ARP_PAUSE_FIXTURE
+#define CF_BIO_CUE 1               /* the cue's own checks: the build leaves the recording out */
 #include "cf_arp_pause_test.c"
 static FILE *frames;
 static unsigned frame;
