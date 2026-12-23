@@ -69,6 +69,12 @@ static void lcd_window(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
     lcd_cmd(0x2C);
 }
 
+static void lcd_pace(uint32_t b)    /* the SPI clock from the next transfer on: lsb / (b + 1) */
+{
+    lcd_sync();
+    fm1_lcd_baud(b);
+}
+
 static uint16_t lcd_fillbuf[240];
 
 static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)

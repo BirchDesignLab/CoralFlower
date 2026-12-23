@@ -22,6 +22,7 @@ static int cf_ble_will_start(void);
 static void cf_ble_supplies(int ok);
 static int cf_ble_set(uint32_t mode);
 static uint32_t cf_ble_mode(void);
+static int cf_ble_room(int on);   /* the radio only listens, for the room (cf_room.h); 0: it cannot now */
 static void cf_ble_status(char *out, uint32_t n);
 static void cf_ble_scan(void);
 static uint32_t cf_ble_device_count(void);

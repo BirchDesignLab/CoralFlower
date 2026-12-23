@@ -14,9 +14,11 @@
  * BPM, a 64-bit count: no drift). */
 
 #include "cf_garden.h"
+#include "cf_room.h"
 
 enum { CF_ARP_UP, CF_ARP_DOWN, CF_ARP_INC, CF_ARP_EXC, CF_ARP_RAND, CF_ARP_ORDER, CF_ARP_REPEAT, CF_ARP_STRUM_UP,
-       CF_ARP_STRUM_DOWN, CF_ARP_BIOTRON, CF_ARP_NMODES };
+       CF_ARP_STRUM_DOWN, CF_ARP_BIOTRON, CF_ARP_NMODES,
+       CF_ARP_ROOM = CF_ARP_NMODES };                /* the room (cf_room.h): past the saved modes, never stored */
 #define CF_ARP_STRUMMING(m) ((m) == CF_ARP_STRUM_UP || (m) == CF_ARP_STRUM_DOWN)
 /* RATE: a step, in 1/24 beat (a quarter note: 24) */
 static const uint8_t CF_ARP_UNITS[] = {96, 48, 24, 16, 12, 8, 6, 4, 3};
@@ -63,6 +65,8 @@ static cfa_t *cfa_at = &cfa_k;
 enum { BIO_AUTO_ON = 1, BIO_AUTO_MODE = 2, BIO_AUTO_TIDE = 4, BIO_AUTO_FULL = 8 };
 static inline uint8_t cfa_mode(void)
 {
+    if (cfp_cfg.room && cfa_at == &cfa_k)
+        return CF_ARP_ROOM;
     if (cfa.recorded_style || (cfa_at == &cfa_k && (cfp_cfg.bio_auto & BIO_AUTO_MODE)))
         return CF_ARP_BIOTRON;
     return cfp_cfg.arp.mode;
@@ -354,8 +358,115 @@ static uint32_t cfa_div64(uint64_t n, uint32_t d)
     return q;
 }
 
+/* ---- the room (cf_room.h): the devices around play the chord ---- */
+/* a note that rings by itself: in the strum's ledger (cfa.snote / son), so all that lets a strum go lets it go */
+static void room_sound(uint32_t note, uint32_t vel, uint32_t ring_ms)
+{
+    uint32_t i, k = ROOM_RING;
+    for (i = 0; i < ROOM_RING && k == ROOM_RING; i++)
+        if (cfa.son[i] && cfa.snote[i] == note)
+            k = i;                                   /* (sounding: struck again) */
+    for (i = 0; i < ROOM_RING && k == ROOM_RING; i++)
+        if (!cfa.son[i])
+            k = i;
+    if (k == ROOM_RING)                              /* (all ringing: the one that ends first) */
+        for (i = 1, k = 0; i < ROOM_RING; i++)
+            if ((int32_t)(room.due[i] - room.due[k]) < 0)
+                k = i;
+    if (cfa.son[k])
+        cfp_off(cfa_part(), cfa.snote[k]);
+    cfa.snote[k] = (uint8_t)note;
+    cfa.son[k] = 1;
+    cfa.sn = ROOM_RING;
+    room.due[k] = cf_now_ms + ring_ms;
+    cfa_strike(note, vel);
+}
+static void room_tick(void)                          /* every audio block */
+{
+    uint32_t i;
+    for (i = 0; i < ROOM_RING; i++)
+        if (cfa.son[i] && (int32_t)(cf_now_ms - room.due[i]) >= 0) {
+            cfp_off(cfa_part(), cfa.snote[i]);
+            cfa.son[i] = 0;
+        }
+}
+/* another chord: what is not in it lets go, and its lowest note comes on the next step */
+static void room_rechord(void)
+{
+    uint32_t i, j;
+    for (i = 0; i < ROOM_RING; i++) {
+        for (j = 0; j < cfa.n && (cfa.note[j] + 120u - cfa.snote[i]) % 12u; j++)
+            ;
+        if (cfa.son[i] && j == cfa.n)
+            room.due[i] = cf_now_ms;
+    }
+    cfa.idx = 0;
+}
+/* the k-th device's place in the chord, 0 .. n * oc - 1: the first n take a chord note each, in octaves apart, and so on
+ * until every place is taken once. (By the address's hash, as it was first: in a real room four of seven sat on the
+ * fifth, and nobody on the root) */
+static uint32_t room_place(uint32_t k, uint32_t n, uint32_t oc)
+{
+    return k % n + n * ((k / n + k % n) % oc);
+}
+/* one step: of the devices heard since they last played and done resting, the nearest plays its place in the chord
+ * (when many wait, two do). How long each rests is its own, so the room makes cross-rhythms and nobody floods it */
+static void room_step(uint32_t step_ms)
+{
+    static const uint8_t REST[8] = {2, 3, 4, 5, 6, 7, 3, 8};
+    uint32_t g = cfp_cfg.arp.gate >= 20u && cfp_cfg.arp.gate <= 100u ? cfp_cfg.arp.gate : 70u;
+    uint32_t ring = step_ms * (100u + 4u * g) / 100u, i, turn, turns, now = fm1_ms, waiting = 0, oc = cfa_oct();
+    if (!cfa.n)
+        return;
+    if (!cfa.idx) {                                  /* the key itself: heard at once, in an empty room too */
+        room_sound(cfa.note[0], cfp_cfg.vel, ring);
+        return;
+    }
+    for (i = 0; i < ROOM_N; i++) {
+        room_fly_t *f = &room.fly[i];
+        if (f->rest)
+            f->rest--;
+        if (f->id && f->heard != f->played && now - f->seen_ms > ROOM_LATE_MS)
+            f->played = f->heard;
+        waiting += f->id && f->heard != f->played && !f->rest;
+    }
+    turns = waiting >= 4u && !(cfa.idx & 1u) ? 2u : 1u;
+    while (oc < 4u && cfa.n * oc < 6u)               /* (places enough to go round: a single note climbs octaves) */
+        oc++;
+    for (turn = 0; turn < turns; turn++) {
+        room_fly_t *best = 0;
+        uint32_t top = 0, place, note, id, k = 0;
+        for (i = 0; i < ROOM_N; i++) {
+            room_fly_t *f = &room.fly[i];
+            uint32_t score = 1u + f->level + (f->id >> (cfa.idx & 15u) & 31u);   /* (near first, not always) */
+            if (f->id && f->heard != f->played && !f->rest && score > top) {
+                top = score;
+                best = f;
+                k = i;
+            }
+        }
+        if (!best)
+            return;
+        id = best->id;
+        place = room_place(k, cfa.n, oc);
+        note = cfa.note[place % cfa.n] + 12u * (place / cfa.n);
+        while (note > ROOM_TOP && note >= cfa.note[place % cfa.n] + 12u)   /* (no shriller than this, or than the chord) */
+            note -= 12u;
+        best->played = best->heard;
+        best->rest = REST[id >> 5 & 7u];
+        best->note = (uint8_t)note;
+        best->hits++;
+        room_sound(note, (uint32_t)cfp_cfg.vel * (48u + best->level * 80u / 127u) / 128u + 1u, ring);
+    }
+}
+
 static void cfa_step_n(uint64_t len, uint32_t grid_end)
 {
+    if (cfa_mode() == CF_ARP_ROOM) {
+        room_step(cfa_div64(len, cfa_bpm() * 2400u) * 10u / (FS / 100u));
+        cfa.idx++;
+        return;
+    }
     int garden = cfa_mode() == CF_ARP_BIOTRON;
     int nt = garden ? -1 : cfa_pick(cfa.idx);
     uint32_t g = cfp_cfg.arp.gate >= 20u && cfp_cfg.arp.gate <= 100u ? cfp_cfg.arp.gate : 70u;
@@ -455,7 +566,7 @@ static void cfa_strum_start(void)
  * took it (part 0's own notes are then not played) */
 static int cfa_chord(const cf_chord_out_t *o, int m)
 {
-    int i, j, fresh;
+    int i, j, fresh, other;
     if (!cfa.on)
         return 0;
     if (!m) {
@@ -487,11 +598,16 @@ static int cfa_chord(const cf_chord_out_t *o, int m)
         fresh = 0;
     }
     cfa.latched = 0;
+    other = cfa.n != m;
+    for (i = 0; !other && i < m; i++)
+        other = cfa.note[i] != o->note[i];
     cfa.n = (uint8_t)(m > CF_MAX_NOTES ? CF_MAX_NOTES : m);
     cfa.key_octave = cfc.cfg.octave;
     if (cfa_mode() == CF_ARP_BIOTRON) cfa.garden_n = cfa.n;
     for (i = 0; i < cfa.n; i++)
         cfa.note[i] = o->note[i];
+    if (cfa_mode() == CF_ARP_ROOM && other)
+        room_rechord();
     if (o->single) {                                 /* Order: single notes as the keys went down */
         int k = 0;
         for (i = 0; i < cfc.nroots && k < cfa.n; i++) {
@@ -534,6 +650,8 @@ static void cfa_tick(uint32_t n)
         cfa_config(1);
     if (!cfa.n && !(cfa.garden_started && cfa_mode() == CF_ARP_BIOTRON))
         return;
+    if (cfa_mode() == CF_ARP_ROOM)
+        room_tick();
     /* CLOCK In keeps the sequencer grid armed even without a DAW. The
      * live player is free in that case. Leaving an empty pattern running
      * makes later short notes fall entirely between the scheduled steps. */
@@ -625,7 +743,8 @@ static void cfa_config(int keys_down)
     if (!cfa.on)
         return;
     if (CF_ARP_STRUMMING(cfa_mode()) != CF_ARP_STRUMMING(cfa.mode) ||
-        ((cfa.mode == CF_ARP_BIOTRON) != (cfa_mode() == CF_ARP_BIOTRON))) {
+        ((cfa.mode == CF_ARP_BIOTRON) != (cfa_mode() == CF_ARP_BIOTRON)) ||
+        ((cfa.mode == CF_ARP_ROOM) != (cfa_mode() == CF_ARP_ROOM))) {
         cfa.garden_started = cfa.lead = cfa.approach = 0;
         uint8_t n = cfa.n, latched = cfa.latched;
         cfa_note_off();

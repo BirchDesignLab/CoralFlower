@@ -181,10 +181,78 @@ static void draw_fx(void)
 }
 
 /* ------------------------------------------------------------------ HOME --- */
+/* the room (cf_room.h) on the plant's canvas: a firefly per device, circling the flower, the nearer the closer in; as
+ * one plays it flares in its note's colour and a spark goes from it to the bloom */
+static struct {
+    uint32_t id, lit;
+    int16_t x, y;                                /* Q6 canvas pixels, easing to where it belongs */
+    uint8_t hits, on;
+} room_dot[ROOM_N] __attribute__((section(".pool")));
+static int draw_room(void)                       /* -> how many are here */
+{
+    int i, k, n = 0, dt = cu.frame_dt > 100u ? 100 : (int)cu.frame_dt, bx = FLW / 2, by = 24;
+    for (i = 0; i < flo.nseg; i++) {             /* the bloom at the top: where the sparks go */
+        const fl_seg_t *s = &flo.seg[i];
+        if (s->alive && s->grow && s->slot == FL_SLOT_CROWN && s->sx >= 0 && (s->kind == FL_K_BUD || s->kind == FL_K_POLYP)) {
+            bx = s->sx;
+            by = s->sy;
+            break;
+        }
+    }
+    for (i = 0; i < (int)ROOM_N; i++) {
+        const room_fly_t *f = &room.fly[i];
+        uint32_t id = f->id, age;
+        int32_t a, r, tx, ty;
+        int ramp = f->hits ? fl_plant_ramp(f->note) : FL_R_FIRE, x, y;
+        if (!id || !room_here(f, fm1_ms)) {
+            room_dot[i].id = 0;
+            continue;
+        }
+        n++;
+        a = (int32_t)(id >> 12 & 1023u) + (int32_t)(cu.now / (30u + (id & 31u))) * (id & 32u ? 1 : -1);
+        r = 13 + (127 - f->level) * 33 / 127;
+        tx = (FLW / 2 << 6) + (fl_fcos(a) * r >> 8) * 5 / 4;
+        ty = (31 << 6) + (fl_fsin(a) * r >> 8) * 5 / 8 + (fl_fsin((int32_t)(cu.now >> 2) + i * 90) >> 8);
+        if (room_dot[i].id != id) {              /* (just walked in: from outside the picture) */
+            room_dot[i].id = id;
+            room_dot[i].x = (int16_t)(tx < FLW / 2 << 6 ? -(4 << 6) : (FLW + 4) << 6);
+            room_dot[i].y = (int16_t)ty;
+            room_dot[i].hits = f->hits;
+            room_dot[i].on = 0;
+        }
+        room_dot[i].x = (int16_t)(room_dot[i].x + (tx - room_dot[i].x) * dt / 400);
+        room_dot[i].y = (int16_t)(room_dot[i].y + (ty - room_dot[i].y) * dt / 400);
+        if (room_dot[i].hits != f->hits) {
+            room_dot[i].hits = f->hits;
+            room_dot[i].lit = cu.now;
+            room_dot[i].on = 1;
+        }
+        x = room_dot[i].x >> 6;
+        y = room_dot[i].y >> 6;
+        age = cu.now - room_dot[i].lit;
+        if (room_dot[i].on && age < 420u) {
+            for (k = 3; k >= 0; k--) {           /* the spark, its tail behind it */
+                int p = (int)age * 256 / 420 - k * 14;
+                if (p > 0)
+                    flc_pset(&fl_cv, x + (bx - x) * p / 256, y + (by - y) * p / 256, FL_C(ramp, k));
+            }
+            flc_dot(&fl_cv, x << 8, y << 8, 1, FL_C(ramp, age < 220u ? 0 : 1));
+            flc_pset(&fl_cv, x, y, FL_INK);
+        } else {
+            room_dot[i].on = 0;
+            k = f->level > 80 ? 0 : f->level > 35 ? 1 : 2;
+            flc_pset(&fl_cv, x, y, FL_C(ramp, ((cu.now >> 7) + id) % 9u ? k : 0));
+        }
+    }
+    return n;
+}
 static void draw_home(void)
 {
     char key[16], k2[8];
+    int here = -1;
     flora_render(&flo, &fl_cv);
+    if (cu_room)
+        here = draw_room();
     draw_plant(Y_VIEW);
     bio_home_status();
     name_update();
@@ -210,6 +278,14 @@ static void draw_home(void)
         b[5] = (char)('0' + (cs.chord.octave > 0 ? cs.chord.octave : -cs.chord.octave));
         b[6] = 0;
         fb_text_halo(&CF_FONT_UI, 234 - fb_text_w(&CF_FONT_UI, b, 1), Y_VIEW + 18, b, C_ACC(1), FL_BG, 1);
+    }
+    if (here >= 0) {                             /* the room: how many play */
+        char b[16];
+        if (here)
+            kint(b, here, " nearby");
+        else
+            str_cpy(b, "listening...", sizeof b);
+        fb_text_halo(&CF_FONT_UI, 6, Y_VIEW + H_VIEW - 15, b, FL_INK2, FL_BG, 1);
     }
     if (cf_sn.running) {                       /* the beat */
         int i;
@@ -394,7 +470,7 @@ static void draw_generic(void)
         static const char *const PG[2] = {"Pattern", "Feel"};
         static const char *const H[2] = {"SELECT", "page"};
         if (!bio_arp())
-            draw_head(CF_ARP_NAME[ui_arp_mode() % CF_ARP_NMODES]);
+            draw_head(cu_room ? "Room" : CF_ARP_NAME[ui_arp_mode() % CF_ARP_NMODES]);
         else if (bio_arp_head()) {
             draw_head_note(ui_arp_style() < 8 ? "Notes with variations" : "Duo with variations");
             draw_view(view_arp);
@@ -519,6 +595,9 @@ static void cf_ui_draw(void)
     char top[24];
     CFU_MARK(CFU_DRAW);
     fb_unclip();
+    int flower = bl_full() && !cu.upd_left && !bio.guide && !bio.intro && !bio.switched;
+    if (!flower)
+        bl_page();
     if (cf_intro_draw(cu.frame_dt)) {
         CFU_MARK(CFU_IDLE);
         return;
@@ -553,6 +632,12 @@ static void cf_ui_draw(void)
         CFU_MARK(CFU_IDLE);
         return;
     }
+    if (flower) {                                /* the endless flower: nothing else to draw */
+        bl_pace(bl_fps.pace);
+        bl_stream();
+        CFU_MARK(CFU_IDLE);
+        return;
+    }
     if (cu.scr == SCR_HOME) {
         /* the layout's name, and a padlock for the Lock ones */
         const char *an = cs.chord.algo >= CF_ALG_SIDE ? "Side" : "Top";
@@ -564,10 +649,11 @@ static void cf_ui_draw(void)
         {
             int x = xr - fb_text_w(&CF_FONT_UI, an, 1) - 6;
             if (ui_arp_on()) {                     /* the arpeggiator plays: a chip before the algorithm */
-                int w = fb_text_w(&CF_FONT_UI, "ARP", 1) + 6;
+                const char *chip = cu_room ? "ROOM" : "ARP";
+                int w = fb_text_w(&CF_FONT_UI, chip, 1) + 6;
                 x -= w;
                 fb_rbox(x, Y_TOP + 2, w, 11, 2, C_ACC(1));
-                fb_text(&CF_FONT_UI, x + 3, Y_TOP + 1, "ARP", FL_BG, 1);
+                fb_text(&CF_FONT_UI, x + 3, Y_TOP + 1, chip, FL_BG, 1);
                 x -= 4;
             }
             {                                    /* the plaque: what plays (a pattern, the song, a rhythm, a take: its
@@ -639,6 +725,8 @@ static void cf_ui_draw(void)
     draw_keys();
     draw_knobs();
     bio_vine();
+    if (bl.iris)
+        bl_draw();                               /* (opening, or shutting: the page outside its iris) */
     if (card) { bio_dusk(); bio_overlay(mode); }
     cf_present();
     CFU_MARK(CFU_IDLE);

@@ -41,7 +41,7 @@
 #define CRB_HDR1 0x46u
 #define CRB_HDR2 0x4Cu
 enum { CRB_INFO = 1, CRB_LIST = 65, CRB_GET, CRB_PUT, CRB_RESTART = 72, CRB_USB_AUDIO = 80, CRB_FLASH_AUDIO = 81, CRB_EVENT_TRACE = 82, CRB_UI_STATS = 83, CRB_RENDER_STATS = 84,
-       CRB_AUDIO_STATS = 85, CRB_RESET_REPORT = 86, CRB_USB_HOST_REPORT = 87 };
+       CRB_AUDIO_STATS = 85, CRB_RESET_REPORT = 86, CRB_USB_HOST_REPORT = 87, CRB_ROOM = 88, CRB_BLOOM = 89 };
 #define CRB_VA 9u
 #define CRB_FM6S 10u                                 /* 10, 11: the FM6 patch store's halves */
 #define CFB_SET 30u                                  /* CoralFlower's settings record */
@@ -626,6 +626,56 @@ static void crb_usb_host_report(void)
     crb_pack(CRB_DATA, n);
 }
 
+/* 88 ROOM REPORT (tools/cf_room_stats.py), read-only: what the room hears (cf_room.h). A device is 12 bits of its hash,
+ * enough to follow it across reads and no more; its strength is ble_scan.h's order, Q6, not dBm */
+static void crb_room(void)
+{
+    uint32_t i;
+    crb_b(1);
+    crb_b(6u + 3u * ROOM_N);
+    crb_u32(fm1_ms);
+    crb_u32(room.open);
+    crb_u32(cf_ble_mode());
+    crb_u32(room.all);
+    crb_u32(room.hi);
+    crb_u32(room.lo);
+    for (i = 0; i < ROOM_N; i++) {
+        const room_fly_t *f = &room.fly[i];
+        crb_u32((f->id & 0xFFFu) | (uint32_t)(f->note & 127u) << 12 | (uint32_t)f->hits << 20);
+        crb_u32(f->near | (uint32_t)f->level << 16 | (uint32_t)f->heard << 24);
+        crb_u32(f->id ? fm1_ms - f->seen_ms : 0xFFFFFFFFu);
+    }
+}
+
+/* 89 BLOOM (tools/cf_bloom_ctl.py): the endless flower's frames; and, for trying things on the unit without a hand on
+ * it, up to three arguments: the panel's pace (1 .. 8, 0: as it is), the flower shut or open (1, 2; 0: as it is),
+ * ENDLESS down, off, up (1, 2, 3; 0: as it is). Nothing is kept */
+static void crb_bloom(const uint8_t *a, uint32_t na)
+{
+    if (na > 0 && a[0] && a[0] <= 8u) {
+        bl_fps.pace = a[0];
+        bl_fps.worst_us = 0;
+    }
+    if (na > 1 && a[1]) {
+        if (a[1] > 1u && cu.scr != SCR_HOME)
+            ui_open(SCR_HOME);
+        bl_open(a[1] > 1u);
+    }
+    if (na > 2 && a[2] && a[2] <= 3u)
+        en.dir = (int8_t)(a[2] - 2);
+    crb_b(1);
+    crb_b(9);
+    crb_u32(fm1_ms);
+    crb_u32(bl.on | (uint32_t)bl_full() << 1 | (uint32_t)en.live << 2);
+    crb_u32(bl_fps.pace);
+    crb_u32(bl_fps.frames);
+    crb_u32(bl_fps.draw_us);
+    crb_u32(bl_fps.send_us);
+    crb_u32(bl_fps.worst_us);
+    crb_u32(fb_tiles_sent);
+    crb_u32(en.at);
+}
+
 /* ------------------------------------------------------------------ the dispatcher --- */
 #if CF_EVENT_DIAG
 /* Read only: no arming/clearing, flash traffic or control injection. All main
@@ -833,6 +883,14 @@ static int crb_handle(const uint8_t *f, uint32_t n)
     case CRB_USB_HOST_REPORT:
         if (na) return 0;
         crb_usb_host_report();
+        break;
+    case CRB_ROOM:
+        if (na) return 0;
+        crb_room();
+        break;
+    case CRB_BLOOM:
+        if (na > 3u) return 0;
+        crb_bloom(a, na);
         break;
 #if CF_EVENT_DIAG
     case CRB_RENDER_STATS:

@@ -569,17 +569,27 @@ static const uint32_t CF_BOOT_INC[12] = {796254u, 843601u, 893765u, 946911u, 100
 /* The title is a short recording of the original score. No extra voices,
  * reverb, delay line or sample RAM. Interpolate the two IMA streams at
  * 3 and 6 samples per step. SAMPLE is compiled out on this target. */
+/* CF_BIO_CUE 0 (the default): left out, 54 KB of a code slot that had 492 bytes free. The welcome then runs its
+ * 5.2 s without a sound; all else of Biotron is as it was. */
+#ifndef CF_BIO_CUE
+#define CF_BIO_CUE 0
+#endif
+#if CF_BIO_CUE
 #include "cf_bio_cue.h"
+#endif
 #define BIO_CUE_MS 5200u
 #define BIO_SILENCE (FS * 28u / 100u)
 #define BIO_FRAMES (FS * BIO_CUE_MS / 1000u)
+#if CF_BIO_CUE
 _Static_assert(sizeof bio_mid*6u == BIO_FRAMES-BIO_SILENCE &&
                sizeof bio_side*12u == BIO_FRAMES-BIO_SILENCE, "connection cue sample rate");
+#endif
 typedef struct {
     int32_t pred, idx, a, b, c;
     uint32_t pos;
 } cf_cue_t;
 
+#if CF_BIO_CUE
 static inline void cf_cue_step(cf_cue_t *v, const uint8_t *data)
 {
     uint32_t i=v->pos++, code=(data[i>>1] >> (4*(i&1u))) & 15u;
@@ -600,6 +610,7 @@ static inline int32_t cf_cue_sample(const cf_cue_t *v, int phase)
     };
     return (v->a*w[phase][0]+v->b*w[phase][1]+v->c*w[phase][2]+v->pred*w[phase][3])>>10;
 }
+#endif
 enum { CF_BELL_BOOT=1, CF_BELL_CONNECT, CF_BELL_CANCEL };
 static volatile uint8_t cf_boot_go;              /* UI command, consumed by the audio thread */
 static struct {
@@ -638,6 +649,9 @@ static void cf_boot_mix(int32_t *l, int32_t *r, uint32_t n)
         }
     }
     if (cfb.bio) {
+#if !CF_BIO_CUE
+        cfb.t = cfb.t + n < BIO_FRAMES ? cfb.t + n : BIO_FRAMES;
+#else
         for (i=0; i<n && cfb.t<BIO_FRAMES; ++i,++cfb.t) {
             if (cfb.t<BIO_SILENCE) continue;
             unsigned p=cfb.phase;
@@ -649,6 +663,7 @@ static void cf_boot_mix(int32_t *l, int32_t *r, uint32_t n)
             r[i]+=((m-s)*cfb.gain)>>15;
             cfb.phase=p==5u?0:p+1;
         }
+#endif
         if (cfb.t==BIO_FRAMES) cfb.on=0;
         return;
     }
@@ -723,6 +738,8 @@ static void cf_boot_note(void)
         cfb.yield = 1;
 }
 
+#include "cf_endless.h"
+
 static void cf_fx_chain(int32_t *l, int32_t *r, uint32_t n)
 {
     uint32_t i, h;
@@ -737,6 +754,7 @@ static void cf_fx_chain(int32_t *l, int32_t *r, uint32_t n)
         cfx_filter_coefs();
     }
     cfx_xf_prepare();
+    cf_endless(l, r, n);                         /* (before the effects: their tails smear the slide) */
     for (i = 0; i < CFX_N; i++) {
         uint32_t e = cfx_set.order[i];
         int on = e < CFX_N && ((cfx_set.on >> e) & 1u);

@@ -33,7 +33,11 @@ static void ll_scan_start(void)
     struct ble_hw_scan s;
     s.interval = BLE_SCAN_INTERVAL;
     s.window = BLE_SCAN_WINDOW;
+#ifdef BLE_SCAN_QUIET
+    s.active = BLE_SCAN_ACTIVE && !BLE_SCAN_QUIET();   /* (the room only listens) */
+#else
     s.active = BLE_SCAN_ACTIVE;
+#endif
     s.own = bll.addr;
     s.own_rand = bll.addr_rand;
     bll.state = LL_SCAN;
@@ -49,6 +53,10 @@ BLE_API void ble_ll_hw_adv_report(const uint8_t *pdu, uint8_t len, uint16_t rssi
     (void)ch;
     if (bll.state != LL_SCAN || len < 8u || len > LL_REP_MAX)
         return;
+#ifdef BLE_ADV_HOOK
+    if (BLE_ADV_HOOK(pdu, len, rssi))              /* the room is open (cf_room.h): its, not the DEVICES list's */
+        return;
+#endif
     if (t != 0x0u && t != 0x4u) {
         BLE_DG(ble_dgs.rep_other++);
         return;

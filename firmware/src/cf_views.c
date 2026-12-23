@@ -1468,6 +1468,20 @@ static void view_arp(int x0)
         bio_tip(x0,bio.edit ? "press [ARP] to go back" : "press [ARP] for settings");
         return;
     }
+    if (cu_room) {                               /* the room: a bar per device, near is tall, lit as it plays */
+        int k, w = 11;
+        for (k = 0; k < (int)ROOM_N; k++) {
+            const room_fly_t *f = &room.fly[k];
+            int hb = 3 + f->level * 40 / 127, x = x0 + 14 + k * (w + 1);
+            if (!room_here(f, fm1_ms)) {
+                fb_rect(x, VIEW_Y + 43, w - 3, 1, FL_BG3);
+                continue;
+            }
+            fb_rect(x, VIEW_Y + 44 - hb, w - 3, hb, f->rest ? C_ACC(0) : C_ACC(2));
+        }
+        draw_chip_text(x0 + 6, VIEW_Y + 62, "hold [ARP] to shut the room", FL_INK3);
+        return;
+    }
     const int mode = ui_arp_mode() % CF_ARP_NMODES, run = cf_sn.arp_on && cf_sn.arp_n;
     int n, i, oc = cs.arp.oct >= 1 && cs.arp.oct <= 4 ? cs.arp.oct : 1, len, lo = 127, hi = 0, sw = 12;
     int xa = x0 + 12, yt = VIEW_Y + 2, h = 40, cur = run ? (int)((cf_sn.arp_idx + 15u) % 16u) : -1;

@@ -38,6 +38,7 @@ static struct {
     volatile uint8_t ready, connected, lost, overflow, closing;
     volatile uint8_t poll_work, drain_work; /* main/TIMER5: one flag while Off */
     uint8_t mode, started, booted, boot_go, pending, supplies, fault, last_error;
+    uint8_t room;                   /* the room is open: scanning whatever the mode, not advertising */
     uint8_t peeked_rt, cal, selected, count, indexes[BLE_SCAN_N];
     volatile uint32_t generation;
     uint32_t saved_generation, lock_depth, age_ms, attempt_ms, close_ms;
@@ -209,9 +210,9 @@ static void cfbl_idle(void) /* BLE IRQs held; old link already gone */
 {
     cfbl.closing = 0;
     ble_ll_scan(0);
-    ble_ll_advertise(cfbl.mode == CF_BLE_VISIBLE);
-    ble_enable(cfbl.mode != CF_BLE_OFF);
-    if (cfbl.mode == CF_BLE_KEYBOARD) ble_ll_scan(1);
+    ble_ll_advertise(cfbl.mode == CF_BLE_VISIBLE && !cfbl.room);
+    ble_enable(cfbl.mode != CF_BLE_OFF || cfbl.room);
+    if (cfbl.mode == CF_BLE_KEYBOARD || cfbl.room) ble_ll_scan(1);
 }
 static void cfbl_role(void) /* BLE IRQs held; no calibration/start here */
 {
@@ -322,6 +323,20 @@ static int cf_ble_set(uint32_t mode)
     return 1;
 }
 static uint32_t cf_ble_mode(void) { return cfbl.mode; }
+/* One radio, one job: while a phone or a keyboard is connected the room stays shut. The mode is left as it is, and
+ * is what the radio goes back to. room.open turns with the radio's job, its interrupts held: the scan that starts here
+ * asks it whether to listen only, and no advertisement lands on the wrong side. Main loop. */
+static int cf_ble_room(int on)
+{
+    if (!cfbl.started || cfbl.fault) return 0;
+    if (on && (cfbl.closing || ble_connected() || ble_central_state() != BLE_CS_IDLE)) return 0;
+    if (cfbl.room == !!on) return 1;
+    cfbl_lock();
+    cfbl.room = room.open = (uint8_t)!!on;
+    cfbl_role();
+    cfbl_unlock();
+    return 1;
+}
 static int cf_ble_ready(void) { return cfbl.ready; }
 static uint32_t cf_ble_free_seconds(void)
 {
@@ -586,6 +601,7 @@ static int cf_ble_will_start(void) { return 0; }
 static void cf_ble_supplies(int ok) { (void)ok; }
 static int cf_ble_set(uint32_t mode) { if (mode > CF_BLE_KEYBOARD) return 0; cfbl_preview_mode = (uint8_t)mode; return 1; }
 static uint32_t cf_ble_mode(void) { return cfbl_preview_mode; }
+static int cf_ble_room(int on) { room.open = (uint8_t)!!on; return 1; }   /* (the emulator: cf_room.h room_sim) */
 static void cf_ble_status(char *out, uint32_t n)
 { cfbl_copy(out, cfbl_preview_mode ? "Bluetooth needs physical FM-1" : "Bluetooth off", n); }
 static void cf_ble_scan(void) {}
