@@ -725,7 +725,7 @@ static void cf_ui_draw(void)
     draw_keys();
     draw_knobs();
     bio_vine();
-    if (bl.open)
+    if (bl.iris)
         bl_draw();                               /* (opening, or shutting: the page outside its iris) */
     if (card) { bio_dusk(); bio_overlay(mode); }
     cf_present();

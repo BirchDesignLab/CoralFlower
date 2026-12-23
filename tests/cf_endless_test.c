@@ -75,6 +75,39 @@ static void dsp(void)
     CHECK(peak < 16000 && peak > 6000, "about as loud as what it slides");
 }
 
+/* one long chord: out in its time, never back while it sounds, and home with the sound, never out again */
+static void bloom(void)
+{
+    int32_t was, top, i, edge, turned = 0, half = 0;
+    web_keys(0); pump(9000);
+    CHECK(bl.open < BL_ONE / 50, "silence: a bud");
+    edge = bl.now[bl.m - 1].edge;
+    CHECK(edge > BL_BUD - 60 && edge < BL_BUD + 40, "a bud's size");
+    web_keys(1u << 2); pump(120);
+    for (i = 0, was = bl.open; i < 60; i++, was = bl.open) {
+        pump(40);
+        turned += bl.open < was - 64;
+        if (!half && bl.open > BL_ONE / 2) half = 120 + 40 * (i + 1);
+    }
+    CHECK(!turned, "it opens, and does not turn back");
+    CHECK(half > 300 && half < 1100, "half open in its time");
+    CHECK(bl.open > BL_ONE * 9 / 10 && bl.now[bl.m - 1].edge > BL_FULL - 40, "held: quite open");
+    top = bl.open;
+    web_keys(0); pump(300);
+    CHECK(bl.open > top / 2, "let go: it does not snap shut");
+    for (i = turned = half = 0, was = bl.open; i < 220; i++, was = bl.open) {
+        pump(40);
+        turned += bl.open > was + 64;
+        if (!half && bl.open < BL_ONE / 2) half = 300 + 40 * (i + 1);
+    }
+    CHECK(!turned, "it folds, and does not open again");
+    CHECK(half > 700 && bl.open < BL_ONE / 50, "with the sound, down to a bud");
+    printf("folds by half in %d ms\n", (int)half);
+    for (i = 0; i < 24; i++) { web_keys(1u << (i * 5 % 12)); pump(170); }
+    CHECK(bl.open > BL_ONE / 2, "played fast: it opens all the same");
+    web_keys(1u << 7); pump(1500);
+}
+
 int main(void)
 {
     uint32_t hash;
@@ -88,14 +121,33 @@ int main(void)
     pump(1200);
     press(EMU_B_HOME, 60); pump(600); CHECK(bl.on && bl_full(), "HOME on HOME: the flower, the whole screen");
     web_keys(1u << 7); pump(1500);
-    CHECK(bl.chord.n && bl.ring[(bl_floor(bl.z >> 8, BL_GAP)) & (BL_RINGS - 1)].petals >= 6, "rings of the chord played");
+    CHECK(bl.chord.n && bl.now[0].petals >= 5 && bl.now[bl.m - 1].alpha == 255 && bl.now[bl.m - 1].hue == 255, "rings of the chord played");
+    bloom();
     {                                            /* the strips past the framebuffer: the picture the framebuffer has */
         static uint16_t a[240 * 240];
+        uint8_t row[120];
+        uint32_t rgb[120];
+        long d = 0;
+        int x, y, off = 0;
         bl_stream(); memcpy(a, emu_hal.lcd, sizeof a);
+        for (y = 0; y < 240; y++) {
+            bl_row(&bl_f, y / 2, row, rgb);
+            for (x = 0; x < 240; x++) {
+                uint32_t c = (rgb[x / 2] | rgb[x / 2] >> 16) & 0xffffu;
+                off += a[y * 240 + x] != (uint16_t)c && a[y * 240 + x] != (uint16_t)(c >> 8 | c << 8);
+            }
+        }
+        CHECK(!off, "in strips: every row where it belongs");
         bl_page(); CHECK(!bl_dirty && fb_full, "the framebuffer comes back"); bl_draw(); cf_present();
-        CHECK(!memcmp(a, emu_hal.lcd, sizeof a), "strips and framebuffer: one picture");
+        for (x = 0; x < 240 * 240; x++) {        /* (through the iris: the nearest of the page's colours) */
+            uint16_t p = a[x], q = emu_hal.lcd[x];
+            p = (uint16_t)(p >> 8 | p << 8); q = (uint16_t)(q >> 8 | q << 8);
+            d += abs((p >> 5 & 63) - (q >> 5 & 63));
+        }
+        printf("the iris's colours: %.1f of 63 off\n", d / 57600.);
+        CHECK(d < 57600 * 3, "strips and framebuffer: about one picture");
     }
-    press(EMU_B_HOME, 60); pump(600); CHECK(!bl.on && !bl.open && cu.scr == SCR_HOME, "HOME again: the page");
+    press(EMU_B_HOME, 60); pump(600); CHECK(!bl.on && !bl.iris && cu.scr == SCR_HOME, "HOME again: the page");
     press(EMU_B_OCTUP, 700);
     CHECK(en.dir == 1 && bl.on && cs.chord.octave == oct, "OCT+ held: up for ever, and no octave");
     pump(3000); CHECK(en.live && en.wet > 32000, "it plays");
@@ -107,7 +159,8 @@ int main(void)
     press(EMU_B_OCTDN, 60); press(EMU_B_HOME, 60);
     press(EMU_B_OCTDN, 700); CHECK(en.dir == -1 && cs.chord.octave == oct, "OCT- held: down");
     for (i = 0; i < 12; i++) { web_keys(1u << (i * 5 % 12)); pump(450); }        /* chords on a long way down */
-    bl.z = -BL_LAP + 4000; pump(1200); CHECK(bl.z > -BL_LAP && bl.z < BL_LAP, "once round: the numbers stay small");
+    web_keys(1u << 7); pump(400); i = bl.first; pump(6000);
+    CHECK(bl.first > i && bl.slide >= 0 && bl.slide < BL_ONE, "down: petals go back into the heart");
     web_buttons(1u << EMU_B_OCTDN | 1u << EMU_B_OCTUP); pump(80); web_buttons(0); pump(80);
     CHECK(!en.dir && !cs.chord.octave, "both: octave 0, and it lands");
     web_keys(0); pump(3500); CHECK(!en.live, "home");

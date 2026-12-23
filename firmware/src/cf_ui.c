@@ -2241,7 +2241,7 @@ static void cf_leds(void)
                 cf_led(dim, (uint32_t)id, 1);
         }
     }
-    bl_leds(lit, mid, dim);
+    bl_leds(lit, mid, dim, faint);
     for (k = 0; k < FM1_NCOL; k++) {
         fm1_led_faint[k] = faint[k];
         fm1_led_dim[k] = dim[k];
